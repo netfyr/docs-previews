@@ -25,7 +25,6 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.13"
-      - run: python -m unittest discover -v
       # Read the full histories so the renderer can check ancestry and blob
       # identities without checking out a proposed branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,8 +41,9 @@ jobs:
           path: core-main
           fetch-depth: 0
           persist-credentials: false
-      - run: python -m pip install --require-hashes -r docs-main/requirements.txt
-      - name: Render current reference proposals
+      - run: python -m pip install --require-hashes -r docs-main/requirements.txt -r requirements.txt
+      - run: python -m unittest discover -v
+      - name: Render open documentation previews
         env:
           GH_TOKEN: ${{ github.token }}
           DOCS_SYNC_BOT_ID: ${{ vars.DOCS_SYNC_BOT_ID }}

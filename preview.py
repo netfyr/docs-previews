@@ -1,4 +1,4 @@
-"""Build snapshots of open netfyr/docs reference updates for GitHub Pages."""
+"""Build approved guide previews and automated reference updates for GitHub Pages."""
 
 import argparse
 from dataclasses import dataclass, replace
@@ -15,6 +15,8 @@ import tarfile
 import tempfile
 import tomllib
 
+from guides import render_guides
+
 
 SITE = "https://netfyr.github.io/docs-previews/"
 SHA = r"[0-9a-f]{40}"
@@ -29,13 +31,29 @@ class Preview:
     base: str
     core: str
     parent: str
+    request: int | None = None
 
     @property
     def directory(self):
         return f"pr-{self.pr}"
 
 
-def proposals(pages, bot_id):
+def approval(comments, head):
+    latest = None
+    for page in comments:
+        for comment in page:
+            user = comment.get("user") or {}
+            if user.get("id") != 308292487 or user.get("type") != "Bot":
+                continue
+            match = re.match(rf"<!-- netfyr-preview:([1-9]\d{{0,15}}):({SHA}):([a-z]+)(?::\d{{13}})? -->\n",
+                             comment.get("body") or "")
+            if match:
+                latest = match.groups()
+    if latest and latest[1] == head and latest[2] in ("pending", "ready"):
+        return int(latest[0])
+
+
+def proposals(pages, bot_id, api=None):
     authors = {41898282}
     if bot_id:
         if not re.fullmatch(r"[1-9][0-9]*", bot_id):
@@ -45,17 +63,23 @@ def proposals(pages, bot_id):
         for pr in page:
             if pr["state"] != "open" or pr["draft"] is not False:
                 continue
-            if pr["user"]["type"] != "Bot" or pr["user"]["id"] not in authors:
-                continue
             head, base = pr["head"], pr["base"]
-            if base["ref"] != "main" or any(
-                (side["repo"] or {}).get("full_name") != "netfyr/docs" for side in (head, base)
-            ):
+            if (base["ref"] != "main" or (base["repo"] or {}).get("full_name") != "netfyr/docs"
+                    or not head["repo"] or type(pr["number"]) is not int or pr["number"] <= 0
+                    or not all(re.fullmatch(SHA, side["sha"]) for side in (head, base))):
                 continue
+            number = pr["number"]
+            request = None
+            if api:
+                comments = api(f"issues/{number}/comments?per_page=100", "--paginate", "--slurp")
+                request = approval(comments, head["sha"])
             branch = re.fullmatch(rf"docs/core-({SHA})-({SHA})", head["ref"])
-            if (branch and type(pr["number"]) is int and pr["number"] > 0
-                    and all(re.fullmatch(SHA, side["sha"]) for side in (head, base))):
-                yield Preview(pr["number"], head["sha"], base["sha"], *branch.groups())
+            user = pr.get("user") or {}
+            if (branch and user.get("type") == "Bot" and user.get("id") in authors
+                    and head["repo"].get("full_name") == "netfyr/docs"):
+                yield Preview(number, head["sha"], base["sha"], *branch.groups(), request)
+            elif request:
+                yield Preview(number, head["sha"], base["sha"], "", "", request)
 
 
 def git(repo, *args):
@@ -74,7 +98,7 @@ def current(docs, api, bot_id):
     # GitHub may still report an earlier base in its PR list. Use the actual
     # branch tip for the trusted build, revision marker and final comparison.
     result = set()
-    for candidate in proposals(pages, bot_id):
+    for candidate in proposals(pages, bot_id, api):
         if candidate.base != tip:
             try:
                 git(docs, "merge-base", "--is-ancestor", candidate.base, tip)
@@ -118,7 +142,7 @@ def check_tree(parent, head, generated, lock, core):
             raise ValueError("Example lockfile has a different core revision")
 
 
-def render(docs, core, preview, dest):
+def render_reference(docs, core, preview, dest):
     if git(docs, "rev-parse", "refs/remotes/origin/main").decode().strip() != preview.base:
         raise ValueError("Docs main changed during checkout")
     if git(docs, "show", "-s", "--format=%P", preview.head).decode().strip() != preview.parent:
@@ -151,12 +175,31 @@ def render(docs, core, preview, dest):
         url = f"{SITE}{preview.directory}/"
         subprocess.run([sys.executable, "-m", "mkdocs", "build", "--strict", "--site-dir", dest],
                        cwd=root, check=True, env={**os.environ, "NETFYR_SITE_URL": url})
+
+
+def render(docs, core, preview, dest):
+    if preview.core:
+        render_reference(docs, core, preview, dest)
+    else:
+        if not preview.request:
+            raise ValueError("Missing preview request")
+        # Fetch the base repository's pull ref, including for a fork. Never
+        # use a contributor's remote URL, branch name or build configuration.
+        ref = f"refs/pull/{preview.pr}/head"
+        git(docs, "fetch", "--no-tags", "--no-recurse-submodules", "origin", ref)
+        if git(docs, "rev-parse", "FETCH_HEAD").decode().strip() != preview.head:
+            raise ValueError("Requested PR head changed")
+        render_guides(docs, preview, dest)
     if any(path.is_symlink() for path in dest.rglob("*")):
         raise ValueError("Refusing symlinks in a published site")
     for page in dest.rglob("*.html"):
         page.write_text(page.read_text().replace(
             "<head>", '<head><meta name="robots" content="noindex">', 1))
-    record = {"pr": preview.pr, "head": preview.head, "base": preview.base, "core": preview.core}
+    record = {"pr": preview.pr, "head": preview.head, "base": preview.base}
+    if preview.core:
+        record["core"] = preview.core
+    if preview.request:
+        record["request"] = preview.request
     (dest / "revision.json").write_text(json.dumps(record) + "\n")
 
 
