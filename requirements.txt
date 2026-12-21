@@ -1,0 +1,4 @@
+# CPython Linux wheels for x86-64 and arm64.
+nh3==0.3.8 \
+    --hash=sha256:3e97326a8c7b537b5583aad483f249d7c8d0398fbf7b61a995fc508ffdc0d2ee \
+    --hash=sha256:92455caf010434168c26d5b2fd523bd588fce796b1a8067fef0a51f9e88f5cf7

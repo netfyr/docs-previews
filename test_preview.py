@@ -28,6 +28,41 @@ def lockfile(core):
 
 
 class PreviewTests(unittest.TestCase):
+    def test_only_netfyr_bot_can_authorize_the_exact_guide_head(self):
+        pr = pull()
+        pr["head"].update(ref="topic", repo={"full_name": "contributor/docs"})
+        pr["user"] = {"id": 43, "type": "User"}
+        comment = {"user": {"id": 308292487, "type": "Bot"},
+                   "body": f"<!-- netfyr-preview:123:{HEAD}:pending -->\nBuilding"}
+        def previews(*comments):
+            return list(preview.proposals([[pr]], None, lambda *args: [[], list(comments)]))
+        expected = preview.Preview(7, HEAD, BASE, "", "", 123)
+        self.assertEqual(previews(), [])
+        self.assertEqual(previews(comment), [expected])
+        self.assertEqual(previews({**comment, "user": {"id": 43, "type": "Bot"}}), [])
+        self.assertEqual(previews({**comment, "user": {"id": 308292487, "type": "User"}}), [])
+        for state in ["failed", "expired:1797850800000"]:
+            self.assertEqual(previews(comment, {**comment, "body": comment["body"].replace("pending", state)}), [])
+        comment["body"] = comment["body"].replace("pending", "ready")
+        self.assertEqual(previews(comment), [expected])
+        pr["head"]["sha"] = BASE
+        self.assertEqual(previews(comment), [])
+
+    def test_requested_refresh_keeps_all_reference_checks(self):
+        comment = {"user": {"id": 308292487, "type": "Bot"},
+                   "body": f"<!-- netfyr-preview:123:{HEAD}:pending -->\nBuilding"}
+        self.assertEqual(list(preview.proposals([[pull()]], None, lambda *args: [[comment]])),
+                         [replace(PR, request=123)])
+
+    def test_guide_rechecks_the_base_repository_pull_ref_before_rendering(self):
+        candidate = replace(PR, core="", parent="", request=123)
+        with patch.object(preview, "git", side_effect=[b"", BASE.encode()]) as git, \
+                patch.object(preview, "render_guides") as render:
+            with self.assertRaisesRegex(ValueError, "head changed"):
+                preview.render("docs", "core", candidate, None)
+            self.assertEqual(git.call_args_list[0].args[-2:], ("origin", "refs/pull/7/head"))
+            render.assert_not_called()
+
     def test_stale_api_base_uses_verified_main_for_render_and_marker(self):
         tip = "d" * 40
         ref = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": tip}}
