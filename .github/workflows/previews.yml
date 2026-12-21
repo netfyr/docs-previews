@@ -1,0 +1,67 @@
+name: Documentation previews
+
+on:
+  repository_dispatch:
+    types: [docs-preview]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: docs-previews
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'netfyr/docs-previews' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - run: python -m unittest discover -v
+      # Read the full histories so the renderer can check ancestry and blob
+      # identities without checking out a proposed branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: netfyr/docs
+          ref: refs/heads/main
+          path: docs-main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: netfyr/netfyr
+          ref: refs/heads/main
+          path: core-main
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python -m pip install --require-hashes -r docs-main/requirements.txt
+      - name: Render current reference proposals
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCS_SYNC_BOT_ID: ${{ vars.DOCS_SYNC_BOT_ID }}
+        run: python preview.py --docs docs-main --core core-main --output site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish open previews
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
